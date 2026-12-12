@@ -9,13 +9,14 @@ const WELCOME: Message = {
 };
 
 type Message = { role: 'user' | 'assistant'; content: string; provider?: string };
-type ProviderInfo = { available: boolean; model: string; detail: string };
+type ProviderInfo = { id: string; name: string; type: 'local' | 'cloud'; available: boolean; model: string; detail: string };
 
 export default function App() {
   const [online, setOnline] = useState(false);
   const [providerInfo, setProviderInfo] = useState<ProviderInfo | null>(null);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
+  const [historyLoading, setHistoryLoading] = useState(true);
   const [conversationId, setConversationId] = useState<number | null>(null);
   const [messages, setMessages] = useState<Message[]>([WELCOME]);
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -50,7 +51,10 @@ export default function App() {
   useEffect(() => {
     const savedId = window.localStorage.getItem('kora.conversationId');
     const id = savedId ? Number(savedId) : null;
-    if (!id || !Number.isInteger(id) || id < 1) return;
+    if (!id || !Number.isInteger(id) || id < 1) {
+      setHistoryLoading(false);
+      return;
+    }
 
     setConversationId(id);
     fetch(`${API}/api/v1/conversations/${id}/messages`)
@@ -74,7 +78,17 @@ export default function App() {
           }))
         ]);
       })
-      .catch(() => undefined);
+      .catch(() => {
+        setMessages(prev => [
+          ...prev,
+          {
+            role: 'assistant',
+            content: 'Conversation history could not be loaded. Check the KORA backend and try again.',
+            provider: 'History error'
+          }
+        ]);
+      })
+      .finally(() => setHistoryLoading(false));
   }, []);
 
   useEffect(() => {
@@ -84,12 +98,14 @@ export default function App() {
   async function sendMessage(e: React.FormEvent) {
     e.preventDefault();
     const text = input.trim();
-    if (!text || busy) return;
-    setMessages(prev => [...prev, { role: 'user', content: text }]);
+    if (!text || busy || historyLoading) return;
+    const assistantIndex = messages.length + 1;
+    setMessages(prev => [...prev, { role: 'user', content: text }, { role: 'assistant', content: '' }]);
     setInput('');
     setBusy(true);
+    let reply = '';
     try {
-      const response = await fetch(`${API}/api/v1/chat`, {
+      const response = await fetch(`${API}/api/v1/chat/stream`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ message: text, conversation_id: conversationId })
@@ -98,13 +114,59 @@ export default function App() {
         const data = await response.json();
         throw new Error(typeof data.detail === 'string' ? data.detail : `Backend returned ${response.status}`);
       }
-      const data = await response.json();
-      setConversationId(data.conversation_id);
-      window.localStorage.setItem('kora.conversationId', String(data.conversation_id));
-      setMessages(prev => [...prev, { role: 'assistant', content: data.response, provider: data.provider }]);
+      if (!response.body) throw new Error('The server did not start a chat stream.');
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let completed = false;
+      const processEvent = (event: string) => {
+        const data = event.split(/\r?\n/).filter(line => line.startsWith('data:'))
+          .map(line => line.slice(5).trim()).join('\n');
+        if (!data) return;
+        const payload: unknown = JSON.parse(data);
+        if (typeof payload !== 'object' || payload === null || !('type' in payload)) {
+          throw new Error('The server sent an invalid chat event.');
+        }
+        if (payload.type === 'delta' && 'content' in payload && typeof payload.content === 'string') {
+          reply += payload.content;
+          setMessages(prev => prev.map((message, index) =>
+            index === assistantIndex ? { ...message, content: reply } : message
+          ));
+        } else if (payload.type === 'done') {
+          if (!('conversation_id' in payload) || typeof payload.conversation_id !== 'number' ||
+            !Number.isInteger(payload.conversation_id) || !('provider' in payload) ||
+            typeof payload.provider !== 'string') {
+            throw new Error('The server sent an invalid chat completion event.');
+          }
+          const completedConversationId = payload.conversation_id;
+          const completedProvider = payload.provider;
+          completed = true;
+          setConversationId(completedConversationId);
+          window.localStorage.setItem('kora.conversationId', String(completedConversationId));
+          setMessages(prev => prev.map((message, index) =>
+            index === assistantIndex ? { ...message, provider: completedProvider } : message
+          ));
+        } else if (payload.type === 'error') {
+          throw new Error('detail' in payload && typeof payload.detail === 'string'
+            ? payload.detail : 'The AI provider failed.');
+        }
+      };
+
+      while (true) {
+        const { value, done } = await reader.read();
+        buffer += decoder.decode(value, { stream: !done });
+        const events = buffer.split(/\r?\n\r?\n/);
+        buffer = events.pop() ?? '';
+        for (const event of events) processEvent(event);
+        if (done) break;
+      }
+      if (buffer.trim()) processEvent(buffer);
+      if (!completed) throw new Error('The chat stream ended before the reply was saved.');
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unexpected chat error.';
-      setMessages(prev => [...prev, { role: 'assistant', content: message, provider: 'Chat error' }]);
+      setMessages(prev => prev.map((item, index) =>
+        index === assistantIndex ? { role: 'assistant', content: message, provider: 'Chat error' } : item
+      ));
     } finally {
       setBusy(false);
     }
@@ -136,15 +198,15 @@ export default function App() {
       <section className="content">
         <div className="heading"><div><div className="eyebrow">YOUR PERSONAL AI ECOSYSTEM</div><h1>Think beyond limits.</h1><p>One workspace for intelligence, creativity and connection.</p></div><div className="brain-icon"><BrainCircuit size={30}/></div></div>
         <div className="cards">
-          <div className="info-card"><span>AI MODE</span><b><Wifi size={16}/> Hybrid-ready</b><small>Cloud + Local provider architecture</small></div>
+          <div className="info-card"><span>AI MODE</span><b><Wifi size={16}/> {providerInfo?.available ? `${providerInfo.type === 'cloud' ? 'Cloud' : 'Local'} · ${providerInfo.name}` : 'Provider offline'}</b><small>{providerInfo?.model ?? 'Configure a provider to start chatting'}</small></div>
           <div className="info-card"><span>BACKEND</span><b><span className={`dot ${online ? 'on' : ''}`}></span>{online ? 'Connected' : 'Not connected'}</b><small>FastAPI service status</small></div>
           <div className="info-card"><span>WORKSPACE</span><b><Sparkles size={16}/> Personal</b><small>Private development environment</small></div>
         </div>
         <div className="chat-panel">
-          <div className="chat-head"><div className="chat-title"><div className="assistant-icon"><Sparkles size={18}/></div><div><b>KORA Assistant</b><small>{providerInfo?.available ? `Local model · ${providerInfo.model}` : 'Local model unavailable · start Ollama to chat'}</small></div></div><button className="new-chat" onClick={startNewChat} title="Start a new conversation"><Plus size={15}/> New chat</button></div>
+          <div className="chat-head"><div className="chat-title"><div className="assistant-icon"><Sparkles size={18}/></div><div><b>KORA Assistant</b><small>{providerInfo?.available ? `${providerInfo.type === 'cloud' ? 'Cloud' : 'Local'} model · ${providerInfo.model}` : providerInfo?.detail ?? 'Configure a provider to start chatting'}</small></div></div><button className="new-chat" onClick={startNewChat} title="Start a new conversation" disabled={busy || historyLoading}><Plus size={15}/> New chat</button></div>
           <div className="messages">{messages.map((m, i) => <div key={i} className={`message ${m.role}`}><div className="bubble">{m.content}{m.provider && <small className="provider">{m.provider}</small>}</div></div>)}{busy && <div className="message assistant"><div className="bubble muted">KORA is thinking…</div></div>}<div ref={messagesEndRef}/></div>
-          <form className="composer" onSubmit={sendMessage}><input value={input} onChange={e => setInput(e.target.value)} placeholder="Message KORA..." /><button disabled={busy || !input.trim()} aria-label="Send message"><Send size={17}/></button></form>
-          <div className="disclaimer">{providerInfo?.available ? 'Your messages are processed by the configured local model.' : providerInfo?.detail ?? 'Start Ollama and install the configured model to enable chat.'}</div>
+          <form className="composer" onSubmit={sendMessage}><input value={input} onChange={e => setInput(e.target.value)} placeholder={historyLoading ? 'Loading conversation…' : 'Message KORA...'} disabled={historyLoading} /><button disabled={busy || historyLoading || !input.trim()} aria-label="Send message"><Send size={17}/></button></form>
+          <div className="disclaimer">{providerInfo?.available ? `Your messages are processed by the configured ${providerInfo.type} model.` : providerInfo?.detail ?? 'Configure a provider to enable chat.'}</div>
         </div>
         <footer> KORA AI <span>Think. Create. Connect.</span></footer>
       </section>

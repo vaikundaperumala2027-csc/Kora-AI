@@ -4,7 +4,7 @@
 
 KORA is a personal-first AI workspace planned for Windows, Android and Web. It provides its own orchestration, provider adapters, agent/tool registry, permission layer, memory and user experience. It can use cloud and local models through replaceable adapters. It is not a claim that a frontier model is trained from scratch.
 
-> Current release: **Foundation 0.3**. The web dashboard and FastAPI backend are starter implementations with local Ollama chat and SQLite conversation history. Authentication, voice, creative generation and device actions are not implemented yet.
+> Current release: **Foundation 0.4**. The web dashboard and FastAPI backend support streamed local Ollama or OpenAI chat and SQLite conversation history. Authentication, agents, voice, creative generation and device actions are not implemented yet.
 
 ## 1. Repository map
 ```text
@@ -50,6 +50,9 @@ ollama pull llama3.2
 
 Keep Ollama running. The backend defaults to `llama3.2`; to select another model,
 copy `.env.example` to `apps/backend/.env` and update `KORA_OLLAMA_MODEL`.
+For cloud chat, set `KORA_PROVIDER=openai` and add your key to
+`KORA_OPENAI_API_KEY` in that backend-only `.env` file. Never use a `VITE_` key.
+Cloud provider usage may incur charges under your provider account.
 Terminal 1, backend:
 ```powershell
 cd apps/backend
@@ -78,9 +81,10 @@ Open `http://localhost:5173`. API docs: `http://127.0.0.1:8000/docs`. Health: `h
 | GET | `/api/v1/agents` | Agent registry status |
 | GET | `/api/v1/conversations` | List conversations |
 | GET | `/api/v1/conversations/{id}/messages` | Read messages |
-| POST | `/api/v1/chat` | Generate a local Ollama response and persist the exchange |
+| POST | `/api/v1/chat` | Generate a response from the configured provider and persist the exchange |
+| POST | `/api/v1/chat/stream` | Stream provider response tokens to the web app |
 
-Example request: `{"message":"Hello KORA","conversation_id":null}`. Chat requires a running Ollama server and the configured model.
+Example request: `{"message":"Hello KORA","conversation_id":null}`. Local chat requires the Ollama server and configured model; cloud chat requires a valid backend API key.
 
 ## 7. Workspace scripts
 - `pnpm dev:web` — web dashboard
