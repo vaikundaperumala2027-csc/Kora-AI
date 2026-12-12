@@ -1,0 +1,16 @@
+[package]
+name = "kora"
+version = "0.1.0"
+description = "KORA AI desktop application"
+authors = ["KORA"]
+edition = "2021"
+
+[lib]
+name = "kora_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }

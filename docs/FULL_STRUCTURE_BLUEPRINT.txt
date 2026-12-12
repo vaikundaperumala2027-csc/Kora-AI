@@ -1,0 +1,17 @@
+KORA FULL TARGET STRUCTURE (planned modules)
+apps/
+  desktop/                    Tauri Windows app + shared React interface
+  web/                        Browser application
+  mobile/                     Expo Android companion
+  backend/app/
+    api/v1/                    Versioned REST endpoints
+    core/                      Config, logging, events, exceptions
+    brain/                     Orchestrator, intent/model/agent routing
+    agents/{reasoning,research,analytics,document,creative,design,voice,windows,android,memory}/
+    providers/{cloud,local}/   Provider adapters; Ollama belongs here
+    tools/                     Allowlisted tool registry and schemas
+    research/ analytics/ documents/ creative/ voice/ devices/ memory/
+    database/ security/
+packages/{contracts,api-client,design-tokens,shared-types,validation}/
+infrastructure/{docker,deployment,monitoring,database}/
+docs/ scripts/ tests/ storage/

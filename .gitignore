@@ -1,0 +1,24 @@
+node_modules/
+dist/
+build/
+*.tsbuildinfo
+.expo/
+.turbo/
+.venv/
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.env
+.env.*
+!.env.example
+*.db
+*.sqlite
+target/
+src-tauri/target/
+.DS_Store
+
+# KORA runtime data
+apps/backend/kora.db
+apps/backend/.venv/
+.env

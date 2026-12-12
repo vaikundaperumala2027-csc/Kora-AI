@@ -1,0 +1,17 @@
+{
+  "expo": {
+    "name": "KORA",
+    "slug": "kora",
+    "scheme": "kora",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "newArchEnabled": true,
+    "plugins": [
+      "expo-router"
+    ],
+    "android": {
+      "package": "com.kora.ai"
+    }
+  }
+}
