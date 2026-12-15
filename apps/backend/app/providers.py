@@ -400,6 +400,24 @@ class GeminiProvider(OpenAIProvider):
                 raise ProviderUnavailable(
                     "Gemini rate limit or quota reached. Try again later or check your plan."
                 ) from error
+            if error.code == 403:
+                try:
+                    body = json.loads(error.read())
+                    error_info = body.get("error", {})
+                    message = error_info.get("message", "") if isinstance(error_info, dict) else ""
+                    status = error_info.get("status", "") if isinstance(error_info, dict) else ""
+                except (json.JSONDecodeError, UnicodeDecodeError):
+                    message = ""
+                    status = ""
+                message = " ".join(str(message).split())
+                if self.api_key:
+                    message = message.replace(self.api_key.get_secret_value(), "[redacted]")
+                message = message[:400]
+                reason = f" ({status})" if status else ""
+                detail = f"Gemini image API returned HTTP 403{reason}."
+                if message:
+                    detail = f"{detail} {message}"
+                raise ProviderError(detail) from error
             raise ProviderError(f"Gemini image API returned HTTP {error.code}.") from error
         except (URLError, TimeoutError) as error:
             raise ProviderUnavailable("Cannot reach the Gemini image API.") from error

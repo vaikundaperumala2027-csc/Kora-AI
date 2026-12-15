@@ -1,3 +1,4 @@
+import json
 from io import BytesIO
 from urllib.error import HTTPError
 
@@ -22,6 +23,9 @@ client = TestClient(app)
 
 @pytest.fixture(autouse=True)
 def mock_provider(monkeypatch):
+    monkeypatch.setattr(main.provider.settings, "provider", "ollama")
+    monkeypatch.setattr(main.provider.settings, "openai_api_key", None)
+    monkeypatch.setattr(main.provider.settings, "gemini_api_key", None)
     monkeypatch.setattr(
         main.provider,
         "generate_reply",
@@ -278,7 +282,7 @@ def test_openai_provider_refuses_non_https_cloud_endpoint():
         provider._url("/chat/completions")
 
 def test_openai_provider_requires_a_backend_api_key():
-    provider = OpenAIProvider(ProviderSettings())
+    provider = OpenAIProvider(ProviderSettings(_env_file=None))
 
     assert provider.status()["available"] is False
     with pytest.raises(ProviderUnavailable, match="KORA_OPENAI_API_KEY"):
@@ -310,7 +314,7 @@ def test_gemini_provider_streams_using_backend_key(monkeypatch):
     assert "gemini-private-test-key" not in repr(gemini.status())
 
 def test_gemini_provider_requires_backend_key():
-    gemini = GeminiProvider(ProviderSettings())
+    gemini = GeminiProvider(ProviderSettings(_env_file=None))
 
     assert gemini.status()["available"] is False
     with pytest.raises(ProviderUnavailable, match="KORA_GEMINI_API_KEY"):
@@ -347,6 +351,30 @@ def test_gemini_image_provider_uses_api_key_header_and_extracts_image(monkeypatc
     assert captured[0].full_url.endswith("/v1beta/interactions")
     assert captured[0].get_header("X-goog-api-key") == "image-test-key"
     assert captured[0].get_header("Authorization") is None
+
+
+def test_gemini_image_provider_explains_403_without_exposing_api_key(monkeypatch):
+    api_key = "image-test-key"
+    gemini = GeminiProvider(ProviderSettings(gemini_api_key=SecretStr(api_key)))
+    body = json.dumps(
+        {
+            "error": {
+                "status": "PERMISSION_DENIED",
+                "message": f"Key {api_key} is not allowed to use the Interactions API.",
+            }
+        }
+    ).encode()
+
+    def reject_request(_request, timeout):
+        raise HTTPError("https://example.test/interactions", 403, "Forbidden", None, BytesIO(body))
+
+    monkeypatch.setattr("app.providers.urlopen", reject_request)
+
+    with pytest.raises(ProviderError, match="PERMISSION_DENIED") as error:
+        gemini.generate_image("A neat flowchart")
+
+    assert "not allowed to use the Interactions API" in str(error.value)
+    assert api_key not in str(error.value)
 
 
 def test_remote_pairing_requires_pc_approval_before_phone_can_control_desktop():
