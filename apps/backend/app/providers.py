@@ -1,3 +1,5 @@
+import base64
+import binascii
 import json
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
@@ -28,6 +30,12 @@ class ProviderSettings(BaseSettings):
     openai_base_url: str = "https://api.openai.com/v1"
     openai_model: str = "gpt-4o-mini"
     openai_timeout_seconds: float = 120
+    gemini_api_key: SecretStr | None = None
+    gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai"
+    gemini_api_base_url: str = "https://generativelanguage.googleapis.com/v1beta"
+    gemini_model: str = "gemini-2.5-flash"
+    gemini_image_model: str = "gemini-3.1-flash-image"
+    gemini_timeout_seconds: float = 120
     chat_history_limit: int = Field(default=20, ge=1, le=200)
 
     model_config = SettingsConfigDict(
@@ -60,7 +68,7 @@ class BaseChatProvider(ABC):
         parsed = urlsplit(base_url)
         if parsed.scheme not in {"http", "https"} or not parsed.netloc:
             raise ProviderError("Provider base URL must be a valid HTTP or HTTPS URL.")
-        if self.provider_id == "openai" and parsed.scheme != "https" and parsed.hostname not in {
+        if self.provider_id in {"openai", "gemini"} and parsed.scheme != "https" and parsed.hostname not in {
             "localhost",
             "127.0.0.1",
             "::1",
@@ -215,27 +223,30 @@ class OllamaProvider(BaseChatProvider):
 
 class OpenAIProvider(BaseChatProvider):
     provider_id = "openai"
+    display_name = "OpenAI"
+    api_key_setting = "KORA_OPENAI_API_KEY"
+    image_model = "gpt-image-1"
 
     def __init__(self, settings: ProviderSettings | None = None):
         self.settings = settings or ProviderSettings()
         self.model = self.settings.openai_model
         self.base_url = self.settings.openai_base_url
         self.timeout = self.settings.openai_timeout_seconds
-        api_key = self.settings.openai_api_key
+        self.api_key = self.settings.openai_api_key
         self.headers = {"Content-Type": "application/json"}
-        if api_key:
-            self.headers["Authorization"] = f"Bearer {api_key.get_secret_value()}"
+        if self.api_key:
+            self.headers["Authorization"] = f"Bearer {self.api_key.get_secret_value()}"
 
     def status(self) -> dict[str, object]:
-        if not self.settings.openai_api_key:
+        if not self.api_key:
             return {
                 "id": self.provider_id,
-                "name": "OpenAI",
+                "name": self.display_name,
                 "type": "cloud",
                 "available": False,
                 "is_real_ai": True,
                 "model": self.model,
-                "detail": "Set KORA_OPENAI_API_KEY in apps/backend/.env to enable the cloud provider.",
+                "detail": f"Set {self.api_key_setting} in apps/backend/.env to enable the cloud provider.",
             }
         try:
             with self._open("/models") as response:
@@ -243,7 +254,7 @@ class OpenAIProvider(BaseChatProvider):
         except ProviderUnavailable as error:
             return {
                 "id": self.provider_id,
-                "name": "OpenAI",
+                "name": self.display_name,
                 "type": "cloud",
                 "available": False,
                 "is_real_ai": True,
@@ -259,7 +270,7 @@ class OpenAIProvider(BaseChatProvider):
         available = any(isinstance(item, dict) and item.get("id") == self.model for item in models)
         return {
             "id": self.provider_id,
-            "name": "OpenAI",
+            "name": self.display_name,
             "type": "cloud",
             "available": available,
             "is_real_ai": True,
@@ -267,10 +278,34 @@ class OpenAIProvider(BaseChatProvider):
             "detail": "Ready" if available else f"Model '{self.model}' is not available for this API key.",
         }
 
-    def stream_reply(self, messages: list[dict[str, str]]) -> Iterator[str]:
-        if not self.settings.openai_api_key:
+    def generate_image(self, prompt: str) -> str:
+        if not self.api_key:
             raise ProviderUnavailable(
-                "OpenAI is not configured. Set KORA_OPENAI_API_KEY in apps/backend/.env."
+                "Image generation requires KORA_OPENAI_API_KEY in apps/backend/.env."
+            )
+        payload: dict[str, object] = {
+            "model": self.image_model,
+            "prompt": prompt,
+            "size": "1024x1024",
+            "n": 1,
+        }
+        try:
+            with self._open("/images/generations", payload) as response:
+                result = json.loads(response.read())
+        except (json.JSONDecodeError, UnicodeDecodeError) as error:
+            raise ProviderError("OpenAI returned an invalid image response.") from error
+        image_data = result.get("data") if isinstance(result, dict) else None
+        if not isinstance(image_data, list) or not image_data or not isinstance(image_data[0], dict):
+            raise ProviderError("OpenAI did not return an image.")
+        image = image_data[0].get("b64_json")
+        if not isinstance(image, str) or not image:
+            raise ProviderError("OpenAI did not return image data.")
+        return image
+
+    def stream_reply(self, messages: list[dict[str, str]]) -> Iterator[str]:
+        if not self.api_key:
+            raise ProviderUnavailable(
+                f"{self.display_name} is not configured. Set {self.api_key_setting} in apps/backend/.env."
             )
         payload: dict[str, object] = {
             "model": self.model,
@@ -302,7 +337,97 @@ class OpenAIProvider(BaseChatProvider):
                     if isinstance(content, str) and content:
                         yield content
         except (URLError, TimeoutError, ConnectionError) as error:
-            raise ProviderUnavailable("The OpenAI stream was interrupted. Try again.") from error
+            raise ProviderUnavailable(
+                f"The {self.display_name} stream was interrupted. Try again."
+            ) from error
+
+
+class GeminiProvider(OpenAIProvider):
+    provider_id = "gemini"
+    display_name = "Google Gemini"
+    api_key_setting = "KORA_GEMINI_API_KEY"
+
+    def __init__(self, settings: ProviderSettings | None = None):
+        self.settings = settings or ProviderSettings()
+        self.model = self.settings.gemini_model
+        self.base_url = self.settings.gemini_base_url
+        self.timeout = self.settings.gemini_timeout_seconds
+        self.api_key = self.settings.gemini_api_key
+        self.headers = {"Content-Type": "application/json"}
+        if self.api_key:
+            self.headers["Authorization"] = f"Bearer {self.api_key.get_secret_value()}"
+        self.api_base_url = self.settings.gemini_api_base_url
+
+    def generate_image(self, prompt: str) -> tuple[str, str]:
+        if not self.api_key:
+            raise ProviderUnavailable(
+                "Image generation requires KORA_GEMINI_API_KEY in apps/backend/.env."
+            )
+        base_url = self.api_base_url.rstrip("/")
+        parsed = urlsplit(base_url)
+        if parsed.scheme != "https" or not parsed.netloc:
+            raise ProviderError("Gemini image API base URL must be a valid HTTPS URL.")
+        request = Request(
+            f"{base_url}/interactions",
+            data=json.dumps(
+                {
+                    "model": self.settings.gemini_image_model,
+                    "input": [{"type": "text", "text": prompt}],
+                    "response_format": {
+                        "type": "image",
+                        "mime_type": "image/png",
+                        "aspect_ratio": "16:9",
+                        "image_size": "1K",
+                    },
+                }
+            ).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "x-goog-api-key": self.api_key.get_secret_value(),
+                "Api-Revision": "2026-05-20",
+            },
+            method="POST",
+        )
+        try:
+            with urlopen(request, timeout=self.timeout) as response:
+                result = json.loads(response.read())
+        except HTTPError as error:
+            if error.code == 401:
+                raise ProviderUnavailable(
+                    "Gemini rejected its API key. Check KORA_GEMINI_API_KEY."
+                ) from error
+            if error.code == 429:
+                raise ProviderUnavailable(
+                    "Gemini rate limit or quota reached. Try again later or check your plan."
+                ) from error
+            raise ProviderError(f"Gemini image API returned HTTP {error.code}.") from error
+        except (URLError, TimeoutError) as error:
+            raise ProviderUnavailable("Cannot reach the Gemini image API.") from error
+        except (json.JSONDecodeError, UnicodeDecodeError) as error:
+            raise ProviderError("Gemini returned an invalid image response.") from error
+
+        image_output = result.get("output_image") if isinstance(result, dict) else None
+        if not isinstance(image_output, dict):
+            output_items = result.get("output", []) if isinstance(result, dict) else []
+            image_output = next(
+                (
+                    item
+                    for item in output_items
+                    if isinstance(item, dict) and item.get("type") == "image"
+                ),
+                None,
+            )
+        image = image_output.get("data") if isinstance(image_output, dict) else None
+        mime_type = image_output.get("mime_type", "image/png") if isinstance(image_output, dict) else ""
+        if not isinstance(image, str) or not image:
+            raise ProviderError("Gemini did not return image data.")
+        if mime_type not in {"image/png", "image/jpeg", "image/webp"}:
+            raise ProviderError("Gemini returned an unsupported image format.")
+        try:
+            base64.b64decode(image, validate=True)
+        except (binascii.Error, ValueError) as error:
+            raise ProviderError("Gemini returned invalid image data.") from error
+        return image, mime_type
 
 
 class ProviderRouter:
@@ -319,9 +444,13 @@ class ProviderRouter:
         elif provider_id == "openai":
             if self._active_id != provider_id:
                 self._active_provider = OpenAIProvider(self.settings)
+        elif provider_id == "gemini":
+            if self._active_id != provider_id:
+                self._active_provider = GeminiProvider(self.settings)
         else:
             raise ProviderError(
-                f"Unsupported KORA_PROVIDER '{self.settings.provider}'. Choose 'ollama' or 'openai'."
+                f"Unsupported KORA_PROVIDER '{self.settings.provider}'. "
+                "Choose 'ollama', 'openai', or 'gemini'."
             )
         self._active_id = provider_id
         if self._active_provider is None:

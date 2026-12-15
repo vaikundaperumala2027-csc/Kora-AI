@@ -1,0 +1,32 @@
+databases:
+  - name: kora-postgres
+    databaseName: kora
+    user: kora
+    plan: free
+    region: oregon
+
+services:
+  - type: web
+    name: kora-api
+    runtime: python
+    rootDir: apps/backend
+    plan: free
+    region: oregon
+    buildCommand: pip install .
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.2
+      - key: KORA_ENV
+        value: production
+      - key: KORA_API_TOKEN
+        generateValue: true
+      - key: KORA_DATABASE_URL
+        fromDatabase:
+          name: kora-postgres
+          property: connectionString
+      - key: KORA_PROVIDER
+        value: gemini
+      - key: KORA_GEMINI_API_KEY
+        sync: false

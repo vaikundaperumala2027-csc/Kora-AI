@@ -7,6 +7,7 @@ from pydantic import SecretStr
 
 from app import main
 from app.providers import (
+    GeminiProvider,
     OllamaProvider,
     OpenAIProvider,
     ProviderError,
@@ -50,6 +51,92 @@ def test_provider_endpoint_reports_local_model():
     assert response.status_code == 200
     assert response.json()["providers"][0]["id"] == "ollama"
     assert response.json()["providers"][0]["is_real_ai"] is True
+
+def test_capabilities_are_explicit_about_unimplemented_pairing():
+    response = client.get("/api/v1/capabilities")
+
+    assert response.status_code == 200
+    assert response.json()["device_pairing"]["available"] is True
+    assert response.json()["image_generation"]["available"] is False
+
+def test_image_generation_requires_cloud_api_key():
+    response = client.post("/api/v1/images/generate", json={"prompt": "A blue mountain"})
+
+    assert response.status_code == 503
+    assert "KORA_GEMINI_API_KEY" in response.json()["detail"]
+
+def test_image_generation_returns_generated_image(monkeypatch):
+    monkeypatch.setattr(main.provider.settings, "openai_api_key", SecretStr("openai-test-key"))
+    monkeypatch.setattr(OpenAIProvider, "generate_image", lambda _provider, prompt: "aGVsbG8=")
+
+    response = client.post("/api/v1/images/generate", json={"prompt": "A blue mountain"})
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "image": "aGVsbG8=",
+        "mime_type": "image/png",
+        "provider": "openai:gpt-image-1",
+    }
+
+
+def test_gemini_image_generation_uses_gemini_key_without_changing_chat_provider(monkeypatch):
+    monkeypatch.setattr(main.provider.settings, "gemini_api_key", SecretStr("gemini-test-key"))
+    monkeypatch.setattr(
+        GeminiProvider,
+        "generate_image",
+        lambda _provider, prompt: ("aGVsbG8=", "image/png"),
+    )
+
+    response = client.post("/api/v1/images/generate", json={"prompt": "A calm forest"})
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "image": "aGVsbG8=",
+        "mime_type": "image/png",
+        "provider": "gemini:gemini-3.1-flash-image",
+    }
+
+def test_capabilities_select_gemini_images_when_only_gemini_key_is_configured(monkeypatch):
+    monkeypatch.setattr(main.provider.settings, "gemini_api_key", SecretStr("gemini-test-key"))
+
+    response = client.get("/api/v1/capabilities")
+
+    assert response.status_code == 200
+    assert response.json()["image_generation"] == {
+        "available": True,
+        "provider": "gemini:gemini-3.1-flash-image",
+        "detail": "Ready",
+    }
+
+
+def test_diagram_generation_returns_mermaid_from_the_configured_provider(monkeypatch):
+    mermaid = "flowchart TD\n  A[Start] --> B[Finish]"
+    monkeypatch.setattr(main.provider, "generate_reply", lambda _messages: mermaid)
+
+    response = client.post(
+        "/api/v1/diagrams/generate",
+        json={"description": "A customer signs in and reaches the home screen"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["mermaid"] == mermaid
+
+
+def test_diagram_generation_rejects_non_mermaid_provider_output(monkeypatch):
+    monkeypatch.setattr(main.provider, "generate_reply", lambda _messages: "Here is your diagram.")
+
+    response = client.post(
+        "/api/v1/diagrams/generate",
+        json={"description": "A simple approval process"},
+    )
+
+    assert response.status_code == 502
+
+
+def test_image_generation_rejects_empty_prompt():
+    response = client.post("/api/v1/images/generate", json={"prompt": "   "})
+
+    assert response.status_code == 422
 
 def test_chat_persists_conversation():
     response = client.post("/api/v1/chat", json={"message": "Test KORA persistence"})
@@ -196,6 +283,141 @@ def test_openai_provider_requires_a_backend_api_key():
     assert provider.status()["available"] is False
     with pytest.raises(ProviderUnavailable, match="KORA_OPENAI_API_KEY"):
         list(provider.stream_reply([{"role": "user", "content": "hello"}]))
+
+def test_gemini_provider_streams_using_backend_key(monkeypatch):
+    settings = ProviderSettings(
+        gemini_api_key=SecretStr("gemini-private-test-key"),
+        gemini_model="gemini-test",
+    )
+    gemini = GeminiProvider(settings)
+    captured_requests = []
+
+    def fake_urlopen(request, timeout):
+        captured_requests.append(request)
+        if request.full_url.endswith("/models"):
+            assert timeout == 5
+            return BytesIO(b'{"data":[{"id":"gemini-test"}]}')
+        assert timeout == settings.gemini_timeout_seconds
+        return BytesIO(b'data: {"choices":[{"delta":{"content":"Vanakkam"}}]}\n\ndata: [DONE]\n\n')
+
+    monkeypatch.setattr("app.providers.urlopen", fake_urlopen)
+
+    assert list(gemini.stream_reply([{"role": "user", "content": "Hi"}])) == ["Vanakkam"]
+    assert captured_requests[0].full_url == (
+        "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+    )
+    assert captured_requests[0].get_header("Authorization") == "Bearer gemini-private-test-key"
+    assert "gemini-private-test-key" not in repr(gemini.status())
+
+def test_gemini_provider_requires_backend_key():
+    gemini = GeminiProvider(ProviderSettings())
+
+    assert gemini.status()["available"] is False
+    with pytest.raises(ProviderUnavailable, match="KORA_GEMINI_API_KEY"):
+        list(gemini.stream_reply([{"role": "user", "content": "Hi"}]))
+
+def test_provider_router_supports_explicit_gemini_selection():
+    router = ProviderRouter(ProviderSettings(provider="gemini", gemini_api_key=SecretStr("")))
+
+    assert router.provider_id == "gemini"
+    assert router.status()["available"] is False
+
+
+def test_gemini_image_provider_uses_api_key_header_and_extracts_image(monkeypatch):
+    gemini = GeminiProvider(
+        ProviderSettings(gemini_api_key=SecretStr("image-test-key"), gemini_timeout_seconds=1)
+    )
+    captured = []
+
+    class FakeResponse(BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            self.close()
+
+    def fake_urlopen(request, timeout):
+        captured.append(request)
+        assert timeout == 1
+        return FakeResponse(b'{"output_image":{"mime_type":"image/png","data":"aGVsbG8="}}')
+
+    monkeypatch.setattr("app.providers.urlopen", fake_urlopen)
+
+    assert gemini.generate_image("A neat flowchart") == ("aGVsbG8=", "image/png")
+    assert captured[0].full_url.endswith("/v1beta/interactions")
+    assert captured[0].get_header("X-goog-api-key") == "image-test-key"
+    assert captured[0].get_header("Authorization") is None
+
+
+def test_remote_pairing_requires_pc_approval_before_phone_can_control_desktop():
+    registered = client.post("/api/v1/remote/desktops", json={"name": "Office PC"})
+    assert registered.status_code == 200
+    desktop_id = registered.json()["desktop_id"]
+    desktop_headers = {"Authorization": f"Bearer {registered.json()['desktop_token']}"}
+
+    started = client.post(
+        f"/api/v1/remote/desktops/{desktop_id}/pairings",
+        headers=desktop_headers,
+    )
+    assert started.status_code == 200
+    claimed = client.post(
+        "/api/v1/remote/pair",
+        json={"code": started.json()["code"], "name": "Vaiku phone"},
+    )
+    assert claimed.status_code == 200
+    assert claimed.json()["state"] == "pending_approval"
+
+    phone_headers = {
+        "Authorization": f"Bearer {claimed.json()['mobile_token']}",
+        "X-Kora-Poll-Secret": claimed.json()["poll_secret"],
+    }
+    status = client.get(
+        f"/api/v1/remote/pairings/{claimed.json()['pairing_id']}",
+        headers=phone_headers,
+    )
+    assert status.json()["state"] == "pending_approval"
+    assert client.post("/api/v1/remote/actions", headers=phone_headers, json={
+        "action": "open_gmail"
+    }).status_code == 401
+
+    pending = client.get("/api/v1/remote/desktops/pairings", headers=desktop_headers)
+    assert pending.json()["pairings"][0]["name"] == "Vaiku phone"
+    approved = client.post(
+        f"/api/v1/remote/desktops/pairings/{claimed.json()['pairing_id']}/approve",
+        headers=desktop_headers,
+    )
+    assert approved.status_code == 200
+
+    action = client.post(
+        "/api/v1/remote/actions",
+        headers={"Authorization": f"Bearer {claimed.json()['mobile_token']}"},
+        json={"action": "youtube_search", "query": "Ilayaraja"},
+    )
+    assert action.status_code == 200
+    next_action = client.get("/api/v1/remote/desktops/actions/next", headers=desktop_headers)
+    assert next_action.json()["action"]["query"] == "Ilayaraja"
+    result = client.post(
+        f"/api/v1/remote/desktops/actions/{action.json()['action_id']}/result",
+        headers=desktop_headers,
+        json={"outcome": "completed", "result": "Opened YouTube search results."},
+    )
+    assert result.status_code == 200
+    assert client.get(
+        f"/api/v1/remote/actions/{action.json()['action_id']}",
+        headers={"Authorization": f"Bearer {claimed.json()['mobile_token']}"},
+    ).json()["state"] == "completed"
+
+
+def test_production_api_requires_configured_api_key(monkeypatch):
+    monkeypatch.setenv("KORA_ENV", "production")
+    monkeypatch.setenv("KORA_API_TOKEN", "test-api-token")
+
+    assert client.get("/api/v1/providers").status_code == 401
+    assert client.get(
+        "/api/v1/providers",
+        headers={"X-Kora-Api-Key": "test-api-token"},
+    ).status_code == 200
+    assert client.get("/api/v1/health").status_code == 200
 
 def test_router_does_not_fallback_to_cloud_or_local_implicitly():
     router = ProviderRouter(

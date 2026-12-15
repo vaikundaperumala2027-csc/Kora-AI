@@ -4,7 +4,7 @@
 
 KORA is a personal-first AI workspace planned for Windows, Android and Web. It provides its own orchestration, provider adapters, agent/tool registry, permission layer, memory and user experience. It can use cloud and local models through replaceable adapters. It is not a claim that a frontier model is trained from scratch.
 
-> Current release: **Foundation 0.4**. The web dashboard and FastAPI backend support streamed local Ollama or OpenAI chat and SQLite conversation history. Authentication, agents, voice, creative generation and device actions are not implemented yet.
+> Current release: **Foundation 0.6**. Includes Gemini chat/image generation, editable flowcharts, and a Render/Postgres remote relay for explicitly paired phones and allowlisted Windows desktop actions. Remote access is opt-in and requires a private API token.
 
 ## 1. Repository map
 ```text
@@ -52,7 +52,12 @@ Keep Ollama running. The backend defaults to `llama3.2`; to select another model
 copy `.env.example` to `apps/backend/.env` and update `KORA_OLLAMA_MODEL`.
 For cloud chat, set `KORA_PROVIDER=openai` and add your key to
 `KORA_OPENAI_API_KEY` in that backend-only `.env` file. Never use a `VITE_` key.
-Cloud provider usage may incur charges under your provider account.
+To use Gemini chat, set `KORA_PROVIDER=gemini`; add your Google Gemini key as
+`KORA_GEMINI_API_KEY` in `apps/backend/.env` and set `KORA_GEMINI_MODEL` if
+needed. That same key enables Gemini image generation (using
+`KORA_GEMINI_IMAGE_MODEL`) even when chat stays on Ollama. Get a key from Google
+AI Studio. Never paste it into chat, source code, or frontend settings. Cloud
+provider usage may incur charges under your provider account.
 Terminal 1, backend:
 ```powershell
 cd apps/backend
@@ -62,7 +67,27 @@ Terminal 2, web dashboard:
 ```powershell
 pnpm dev:web
 ```
-Open `http://localhost:5173`. API docs: `http://127.0.0.1:8000/docs`. Health: `http://127.0.0.1:8000/api/v1/health`. If using a different model, set `KORA_OLLAMA_MODEL` in `apps/backend/.env` and restart the backend.
+Open `http://localhost:5173`. API docs: `http://127.0.0.1:8000/docs`. Health: `http://127.0.0.1:8000/api/v1/health`. Restart the backend after changing provider settings. Web voice can recognize speech where the browser supports it; approved desktop actions require the Tauri Windows app.
+
+## Remote phone control and Render deployment
+1. Push the repository to GitHub and create a Render Blueprint from `render.yaml`.
+   It provisions a Python API and PostgreSQL database; the service generates a
+   private `KORA_API_TOKEN`. Add your Gemini key as `KORA_GEMINI_API_KEY` in the
+   Render service environment, then deploy.
+2. In the KORA Windows Tauri app, open **Settings** and save the Render HTTPS URL
+   and `KORA_API_TOKEN`. Open **Connected Devices** → **Connect this PC** to
+   create a one-time pairing code.
+3. Start the KORA Expo app on the phone, enter the same Render URL/API token and
+   the one-time pairing code. Approve the phone in **Connected Devices** on the
+   PC. Confirm each requested desktop action on the phone.
+4. Keep the Windows KORA app running. Remote commands are limited to showing the
+   desktop, opening its folder, opening Gmail, and YouTube search. YouTube opens
+   results for you to select; it does not force autoplay.
+
+The mobile app stores API/pairing credentials using Expo SecureStore. The desktop
+webview stores its relay credentials in local browser storage; only use it on a
+trusted Windows user profile. The free Render service may sleep, and its free
+database has provider-specific limits. Do not expose the API without its token.
 
 ## 5. Database
 - Engine: SQLite for local development.
@@ -117,15 +142,18 @@ Copy `.env.example` to `.env` when required. Never commit `.env`. Provider keys 
 ## 11. Current status
 | Module | Status |
 |---|---|
-| Web dashboard | Starter UI |
-| FastAPI backend | Foundation |
+| Web dashboard | Workspace tools and streamed chat |
+| FastAPI backend | Chat, provider status, capabilities, image generation |
 | SQLite conversation persistence | Implemented in foundation |
-| Cloud/local AI inference | Not connected |
+| Cloud/local AI inference | Ollama, OpenAI, and Gemini providers |
 | Agents and tool execution | Not implemented |
-| Voice and wake word | Not implemented |
-| Document generation | Not implemented |
-| Image/design generation | Not implemented |
-| Device pairing/control | Not implemented |
+| Browser voice recognition | Available where supported by the browser |
+| Windows voice actions | Allowlisted actions in the Tauri app; confirmation required |
+| Wake word | Not implemented |
+| Document tools | Markdown/text drafting and export |
+| Image generation | Gemini image model when Gemini is selected; OpenAI otherwise |
+| Flowcharts | Generated Mermaid source, live preview, SVG export |
+| Phone-to-PC relay | Expiring manual pair code, explicit PC pairing approval, revocation |
 | Authentication and cloud sync | Not implemented |
 
 See `docs/ROADMAP.md` for exit criteria.

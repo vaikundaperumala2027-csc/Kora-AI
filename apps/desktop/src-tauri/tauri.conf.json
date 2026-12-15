@@ -20,7 +20,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost http://127.0.0.1:8000 ws://127.0.0.1:8000; img-src 'self' asset: http://asset.localhost data:"
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost http://127.0.0.1:8000 ws://127.0.0.1:8000 https://*.onrender.com; img-src 'self' asset: http://asset.localhost data:"
     }
   },
   "bundle": {
