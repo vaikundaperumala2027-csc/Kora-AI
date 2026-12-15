@@ -1,12 +1,13 @@
 import base64
 import binascii
 import json
+import re
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Protocol
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 from urllib.request import Request, urlopen
 
 from pydantic import Field, SecretStr
@@ -23,6 +24,7 @@ class ProviderUnavailable(ProviderError):
 
 class ProviderSettings(BaseSettings):
     provider: str = "ollama"
+    image_provider: str = "cloudflare"
     ollama_base_url: str = "http://127.0.0.1:11434"
     ollama_model: str = "llama3.2"
     ollama_timeout_seconds: float = 120
@@ -36,6 +38,10 @@ class ProviderSettings(BaseSettings):
     gemini_model: str = "gemini-2.5-flash"
     gemini_image_model: str = "gemini-3.1-flash-image"
     gemini_timeout_seconds: float = 120
+    cloudflare_account_id: str | None = None
+    cloudflare_api_token: SecretStr | None = None
+    cloudflare_image_model: str = "@cf/black-forest-labs/flux-1-schnell"
+    cloudflare_timeout_seconds: float = 120
     chat_history_limit: int = Field(default=20, ge=1, le=200)
 
     model_config = SettingsConfigDict(
@@ -446,6 +452,84 @@ class GeminiProvider(OpenAIProvider):
         except (binascii.Error, ValueError) as error:
             raise ProviderError("Gemini returned invalid image data.") from error
         return image, mime_type
+
+
+class CloudflareImageProvider:
+    provider_id = "cloudflare"
+    model = "@cf/black-forest-labs/flux-1-schnell"
+
+    def __init__(self, settings: ProviderSettings | None = None):
+        self.settings = settings or ProviderSettings()
+
+    def generate_image(self, prompt: str) -> tuple[str, str]:
+        account_id = (self.settings.cloudflare_account_id or "").strip()
+        token = self.settings.cloudflare_api_token
+        if not account_id or not token or not token.get_secret_value():
+            raise ProviderUnavailable(
+                "Cloudflare image generation requires KORA_CLOUDFLARE_ACCOUNT_ID "
+                "and KORA_CLOUDFLARE_API_TOKEN in apps/backend/.env."
+            )
+        if not re.fullmatch(r"[a-fA-F0-9]{32}", account_id):
+            raise ProviderError("Cloudflare account ID must be a 32-character hexadecimal ID.")
+
+        model = self.settings.cloudflare_image_model
+        url = (
+            "https://api.cloudflare.com/client/v4/accounts/"
+            f"{account_id}/ai/run/{quote(model, safe='@/.-')}"
+        )
+        request = Request(
+            url,
+            data=json.dumps({"prompt": prompt, "steps": 4}).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {token.get_secret_value()}",
+            },
+            method="POST",
+        )
+        try:
+            with urlopen(request, timeout=self.settings.cloudflare_timeout_seconds) as response:
+                result = json.loads(response.read())
+        except HTTPError as error:
+            message = ""
+            try:
+                body = json.loads(error.read())
+                errors = body.get("errors", []) if isinstance(body, dict) else []
+                if isinstance(errors, list) and errors and isinstance(errors[0], dict):
+                    message = str(errors[0].get("message", ""))
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                pass
+            message = " ".join(message.split())
+            message = message.replace(token.get_secret_value(), "[redacted]")[:300]
+            if error.code in {401, 403}:
+                detail = (
+                    "Cloudflare rejected the token. Check it has Workers AI Read and "
+                    "Workers AI Edit permissions."
+                )
+                if message:
+                    detail = f"{detail} {message}"
+                raise ProviderUnavailable(detail) from error
+            if error.code == 429:
+                raise ProviderUnavailable(
+                    "Cloudflare Workers AI rate limit reached. Try again later."
+                ) from error
+            detail = f"Cloudflare Workers AI returned HTTP {error.code}."
+            if message:
+                detail = f"{detail} {message}"
+            raise ProviderError(detail) from error
+        except (URLError, TimeoutError) as error:
+            raise ProviderUnavailable("Cannot reach Cloudflare Workers AI.") from error
+        except (json.JSONDecodeError, UnicodeDecodeError) as error:
+            raise ProviderError("Cloudflare returned an invalid image response.") from error
+
+        image_result = result.get("result") if isinstance(result, dict) else None
+        image = image_result.get("image") if isinstance(image_result, dict) else None
+        if not isinstance(image, str) or not image:
+            raise ProviderError("Cloudflare did not return image data.")
+        try:
+            base64.b64decode(image, validate=True)
+        except (binascii.Error, ValueError) as error:
+            raise ProviderError("Cloudflare returned invalid image data.") from error
+        return image, "image/jpeg"
 
 
 class ProviderRouter:

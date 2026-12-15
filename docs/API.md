@@ -19,18 +19,23 @@ Base URL: `http://127.0.0.1:8000`  | OpenAPI: `/docs`
 | GET | `/api/v1/conversations/{id}/messages` | Read conversation messages |
 | POST | `/api/v1/chat` | Send a message to the configured AI provider and save the exchange |
 | POST | `/api/v1/chat/stream` | Stream a reply as server-sent events and save the exchange |
-| POST | `/api/v1/images/generate` | Generate an image with Gemini or OpenAI |
+| POST | `/api/v1/images/generate` | Generate an image with Cloudflare Workers AI, Gemini, or OpenAI |
 
 ## POST /api/v1/images/generate
 Request: `{ "prompt": "A calm landscape at sunrise" }`
 
 - `prompt`: required, 1–4000 non-whitespace characters.
-- Response: `{ "image": "<base64 image>", "mime_type": "image/png", "provider": "gemini:gemini-3.1-flash-image" }`
+- Response: `{ "image": "<base64 image>", "mime_type": "image/jpeg", "provider": "cloudflare:@cf/black-forest-labs/flux-1-schnell" }`
 - Errors: `422` invalid input, `502` provider error, `503` provider unavailable or not configured.
-- Image generation prefers the explicitly selected cloud provider. With the
-  local Ollama chat provider, a configured `KORA_GEMINI_API_KEY` selects
-  Gemini; if only an OpenAI key is configured, it selects OpenAI. If neither is
-  configured, Gemini is the default and reports the missing key.
+- Image generation is configured independently with `KORA_IMAGE_PROVIDER`
+  (`cloudflare`, `gemini`, or `openai`). Cloudflare Workers AI is the default;
+  it requires `KORA_CLOUDFLARE_ACCOUNT_ID` and `KORA_CLOUDFLARE_API_TOKEN` with
+  Workers AI Read/Edit permissions. The Workers Free plan includes 10,000
+  Neurons per day; exceeding the daily free allocation stops requests until
+  reset unless the account is upgraded. There is no automatic paid fallback.
+- Gemini image models are not available on Google's Free tier. Select Gemini
+  only if the Google project has paid-tier access and configure
+  `KORA_GEMINI_API_KEY`. OpenAI is another explicit, paid option.
 
 ## POST /api/v1/diagrams/generate
 Request: `{ "description": "A customer submits a request and the team approves or asks for changes" }`

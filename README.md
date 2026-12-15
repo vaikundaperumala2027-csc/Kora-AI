@@ -4,7 +4,7 @@
 
 KORA is a personal-first AI workspace planned for Windows, Android and Web. It provides its own orchestration, provider adapters, agent/tool registry, permission layer, memory and user experience. It can use cloud and local models through replaceable adapters. It is not a claim that a frontier model is trained from scratch.
 
-> Current release: **Foundation 0.6**. Includes Gemini chat/image generation, editable flowcharts, and a Render/Postgres remote relay for explicitly paired phones and allowlisted Windows desktop actions. Remote access is opt-in and requires a private API token.
+> Current release: **Foundation 0.6**. Includes Gemini chat, Cloudflare Workers AI image generation, editable flowcharts, and a Render/Postgres remote relay for explicitly paired phones and allowlisted Windows desktop actions. Remote access is opt-in and requires a private API token.
 
 ## 1. Repository map
 ```text
@@ -54,10 +54,24 @@ For cloud chat, set `KORA_PROVIDER=openai` and add your key to
 `KORA_OPENAI_API_KEY` in that backend-only `.env` file. Never use a `VITE_` key.
 To use Gemini chat, set `KORA_PROVIDER=gemini`; add your Google Gemini key as
 `KORA_GEMINI_API_KEY` in `apps/backend/.env` and set `KORA_GEMINI_MODEL` if
-needed. That same key enables Gemini image generation (using
-`KORA_GEMINI_IMAGE_MODEL`) even when chat stays on Ollama. Get a key from Google
-AI Studio. Never paste it into chat, source code, or frontend settings. Cloud
-provider usage may incur charges under your provider account.
+needed. Get a key from Google AI Studio. Never paste it into chat, source code,
+or frontend settings.
+
+Image generation uses Cloudflare Workers AI by default, independently of the
+chat provider. The Workers Free plan includes 10,000 Neurons per day. Create a
+Cloudflare account, get its account ID, then create an API token with **Workers
+AI Read** and **Workers AI Edit** permissions. Set these values in
+`apps/backend/.env`:
+```env
+KORA_IMAGE_PROVIDER=cloudflare
+KORA_CLOUDFLARE_ACCOUNT_ID=your-cloudflare-account-id
+KORA_CLOUDFLARE_API_TOKEN=your-cloudflare-api-token
+```
+The configured FLUX.1 Schnell model uses Cloudflare's free daily allocation;
+on the Workers Free plan requests stop after the quota is reached until its
+daily reset. No paid fallback is used. Gemini image generation is available
+only on a Google paid tier; set `KORA_IMAGE_PROVIDER=gemini` to opt into it.
+Never put provider credentials in chat, source code, or frontend settings.
 Terminal 1, backend:
 ```powershell
 cd apps/backend
@@ -72,8 +86,10 @@ Open `http://localhost:5173`. API docs: `http://127.0.0.1:8000/docs`. Health: `h
 ## Remote phone control and Render deployment
 1. Push the repository to GitHub and create a Render Blueprint from `render.yaml`.
    It provisions a Python API and PostgreSQL database; the service generates a
-   private `KORA_API_TOKEN`. Add your Gemini key as `KORA_GEMINI_API_KEY` in the
-   Render service environment, then deploy.
+   private `KORA_API_TOKEN`. Add the Cloudflare account ID and API token as
+   `KORA_CLOUDFLARE_ACCOUNT_ID` and `KORA_CLOUDFLARE_API_TOKEN` in the Render
+   service environment. Add `KORA_GEMINI_API_KEY` only if you want Gemini chat,
+   then deploy.
 2. In the KORA Windows Tauri app, open **Settings** and save the Render HTTPS URL
    and `KORA_API_TOKEN`. Open **Connected Devices** → **Connect this PC** to
    create a one-time pairing code.
@@ -151,7 +167,7 @@ Copy `.env.example` to `.env` when required. Never commit `.env`. Provider keys 
 | Windows voice actions | Allowlisted actions in the Tauri app; confirmation required |
 | Wake word | Not implemented |
 | Document tools | Markdown/text drafting and export |
-| Image generation | Gemini image model when Gemini is selected; OpenAI otherwise |
+| Image generation | Cloudflare Workers AI free allocation by default; Gemini/OpenAI are optional |
 | Flowcharts | Generated Mermaid source, live preview, SVG export |
 | Phone-to-PC relay | Expiring manual pair code, explicit PC pairing approval, revocation |
 | Authentication and cloud sync | Not implemented |

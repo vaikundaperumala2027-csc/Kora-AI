@@ -314,7 +314,7 @@ function CreativeTool() {
   }
 
   return <section className="tool-panel">
-    <div className="tool-heading"><Image size={20}/><div><h2>Creative Studio</h2><p>Generate an image with Gemini when Gemini is selected. Provider usage may incur charges.</p></div></div>
+    <div className="tool-heading"><Image size={20}/><div><h2>Creative Studio</h2><p>Cloudflare Workers AI includes 10,000 free Neurons daily. Usage above the free allocation requires a paid plan.</p></div></div>
     <form className="tool-form" onSubmit={generate}>
       <label>Describe the image<textarea value={prompt} onChange={event => setPrompt(event.target.value)} rows={4} maxLength={4000} placeholder="A calm, cinematic landscape at sunrise…"/></label>
       <button className="primary-button" disabled={!prompt.trim() || busy}>{busy ? <LoaderCircle className="spin" size={15}/> : <Sparkles size={15}/>} {busy ? 'Generating…' : 'Generate image'}</button>
@@ -721,10 +721,12 @@ function SettingsTool({ online, providerName, providerModel, providerType }: Pro
   const [apiBaseUrl, setApiBaseUrl] = useState(getApiBaseUrl);
   const [apiToken, setApiToken] = useState(getApiToken);
   const [saved, setSaved] = useState(false);
-  async function copySetup(provider: 'ollama' | 'gemini') {
+  async function copySetup(provider: 'ollama' | 'gemini' | 'cloudflare') {
     const configuration = provider === 'gemini'
-      ? 'KORA_PROVIDER=gemini\nKORA_GEMINI_API_KEY=put-your-key-here\nKORA_GEMINI_MODEL=gemini-2.5-flash\nKORA_GEMINI_IMAGE_MODEL=gemini-3.1-flash-image'
-      : 'KORA_PROVIDER=ollama\nKORA_OLLAMA_MODEL=llama3.2';
+      ? 'KORA_PROVIDER=gemini\nKORA_GEMINI_API_KEY=put-your-key-here\nKORA_GEMINI_MODEL=gemini-2.5-flash'
+      : provider === 'cloudflare'
+        ? 'KORA_IMAGE_PROVIDER=cloudflare\nKORA_CLOUDFLARE_ACCOUNT_ID=put-your-account-id-here\nKORA_CLOUDFLARE_API_TOKEN=put-your-workers-ai-token-here\nKORA_CLOUDFLARE_IMAGE_MODEL=@cf/black-forest-labs/flux-1-schnell'
+        : 'KORA_PROVIDER=ollama\nKORA_OLLAMA_MODEL=llama3.2';
     await navigator.clipboard.writeText(configuration);
     setCopied(true);
     window.setTimeout(() => setCopied(false), 2000);
@@ -748,7 +750,7 @@ function SettingsTool({ online, providerName, providerModel, providerType }: Pro
       <label>Private API token<input value={apiToken} onChange={event => setApiToken(event.target.value)} type="password" autoComplete="off" placeholder="Paste the Render KORA_API_TOKEN here"/></label>
       <button className="primary-button" type="submit">{saved ? 'Saved — refreshing…' : 'Save API connection'}</button>
     </form>
-    <div className="tool-result"><h3>Provider setup</h3><p>Use your Google Gemini key by setting KORA_PROVIDER=gemini and KORA_GEMINI_API_KEY in apps/backend/.env, then restart the backend. Never paste the key into chat or put it in a VITE_ variable. Cloud requests may incur charges.</p><div className="quick-actions"><button className="secondary-button" onClick={() => void copySetup('gemini')}><Save size={14}/>{copied ? 'Copied' : 'Copy Gemini setup'}</button><button className="secondary-button" onClick={() => void copySetup('ollama')}><Save size={14}/>Copy local setup</button></div></div>
+    <div className="tool-result"><h3>Provider setup</h3><p>For free hosted image generation, set KORA_IMAGE_PROVIDER=cloudflare and add your Cloudflare account ID and API token to apps/backend/.env. The token needs Workers AI Read and Workers AI Edit permissions. Keep it private; never paste it into chat or a VITE_ variable. Gemini image generation requires a paid Google tier.</p><div className="quick-actions"><button className="secondary-button" onClick={() => void copySetup('cloudflare')}><Save size={14}/>{copied ? 'Copied' : 'Copy Cloudflare image setup'}</button><button className="secondary-button" onClick={() => void copySetup('gemini')}><Save size={14}/>Copy Gemini chat setup</button><button className="secondary-button" onClick={() => void copySetup('ollama')}><Save size={14}/>Copy local setup</button></div></div>
   </section>;
 }
 

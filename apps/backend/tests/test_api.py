@@ -8,6 +8,7 @@ from pydantic import SecretStr
 
 from app import main
 from app.providers import (
+    CloudflareImageProvider,
     GeminiProvider,
     OllamaProvider,
     OpenAIProvider,
@@ -24,8 +25,11 @@ client = TestClient(app)
 @pytest.fixture(autouse=True)
 def mock_provider(monkeypatch):
     monkeypatch.setattr(main.provider.settings, "provider", "ollama")
+    monkeypatch.setattr(main.provider.settings, "image_provider", "cloudflare")
     monkeypatch.setattr(main.provider.settings, "openai_api_key", None)
     monkeypatch.setattr(main.provider.settings, "gemini_api_key", None)
+    monkeypatch.setattr(main.provider.settings, "cloudflare_account_id", None)
+    monkeypatch.setattr(main.provider.settings, "cloudflare_api_token", None)
     monkeypatch.setattr(
         main.provider,
         "generate_reply",
@@ -63,13 +67,15 @@ def test_capabilities_are_explicit_about_unimplemented_pairing():
     assert response.json()["device_pairing"]["available"] is True
     assert response.json()["image_generation"]["available"] is False
 
-def test_image_generation_requires_cloud_api_key():
+def test_image_generation_requires_cloudflare_account_and_token():
     response = client.post("/api/v1/images/generate", json={"prompt": "A blue mountain"})
 
     assert response.status_code == 503
-    assert "KORA_GEMINI_API_KEY" in response.json()["detail"]
+    assert "KORA_CLOUDFLARE_ACCOUNT_ID" in response.json()["detail"]
+    assert "KORA_CLOUDFLARE_API_TOKEN" in response.json()["detail"]
 
 def test_image_generation_returns_generated_image(monkeypatch):
+    monkeypatch.setattr(main.provider.settings, "image_provider", "openai")
     monkeypatch.setattr(main.provider.settings, "openai_api_key", SecretStr("openai-test-key"))
     monkeypatch.setattr(OpenAIProvider, "generate_image", lambda _provider, prompt: "aGVsbG8=")
 
@@ -84,6 +90,7 @@ def test_image_generation_returns_generated_image(monkeypatch):
 
 
 def test_gemini_image_generation_uses_gemini_key_without_changing_chat_provider(monkeypatch):
+    monkeypatch.setattr(main.provider.settings, "image_provider", "gemini")
     monkeypatch.setattr(main.provider.settings, "gemini_api_key", SecretStr("gemini-test-key"))
     monkeypatch.setattr(
         GeminiProvider,
@@ -100,7 +107,64 @@ def test_gemini_image_generation_uses_gemini_key_without_changing_chat_provider(
         "provider": "gemini:gemini-3.1-flash-image",
     }
 
-def test_capabilities_select_gemini_images_when_only_gemini_key_is_configured(monkeypatch):
+
+def test_capabilities_report_cloudflare_free_tier_setup_requirements():
+    response = client.get("/api/v1/capabilities")
+
+    assert response.status_code == 200
+    assert response.json()["image_generation"] == {
+        "available": False,
+        "provider": "cloudflare:@cf/black-forest-labs/flux-1-schnell",
+        "detail": (
+            "Set KORA_CLOUDFLARE_ACCOUNT_ID and KORA_CLOUDFLARE_API_TOKEN "
+            "in apps/backend/.env to use the Cloudflare free allocation."
+        ),
+    }
+
+
+def test_capabilities_report_cloudflare_ready_when_credentials_are_set(monkeypatch):
+    monkeypatch.setattr(main.provider.settings, "cloudflare_account_id", "a" * 32)
+    monkeypatch.setattr(
+        main.provider.settings,
+        "cloudflare_api_token",
+        SecretStr("cloudflare-test-token"),
+    )
+
+    response = client.get("/api/v1/capabilities")
+
+    assert response.status_code == 200
+    assert response.json()["image_generation"] == {
+        "available": True,
+        "provider": "cloudflare:@cf/black-forest-labs/flux-1-schnell",
+        "detail": "Ready - Cloudflare Workers AI includes 10,000 free Neurons per day.",
+    }
+
+
+def test_cloudflare_image_generation_uses_configured_free_image_provider(monkeypatch):
+    monkeypatch.setattr(main.provider.settings, "cloudflare_account_id", "a" * 32)
+    monkeypatch.setattr(
+        main.provider.settings,
+        "cloudflare_api_token",
+        SecretStr("cloudflare-test-token"),
+    )
+    monkeypatch.setattr(
+        CloudflareImageProvider,
+        "generate_image",
+        lambda _provider, prompt: ("aGVsbG8=", "image/jpeg"),
+    )
+
+    response = client.post("/api/v1/images/generate", json={"prompt": "A calm forest"})
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "image": "aGVsbG8=",
+        "mime_type": "image/jpeg",
+        "provider": "cloudflare:@cf/black-forest-labs/flux-1-schnell",
+    }
+
+
+def test_capabilities_select_gemini_images_when_explicitly_configured(monkeypatch):
+    monkeypatch.setattr(main.provider.settings, "image_provider", "gemini")
     monkeypatch.setattr(main.provider.settings, "gemini_api_key", SecretStr("gemini-test-key"))
 
     response = client.get("/api/v1/capabilities")
@@ -375,6 +439,52 @@ def test_gemini_image_provider_explains_403_without_exposing_api_key(monkeypatch
 
     assert "not allowed to use the Interactions API" in str(error.value)
     assert api_key not in str(error.value)
+
+
+def test_cloudflare_image_provider_posts_to_workers_ai_and_extracts_image(monkeypatch):
+    settings = ProviderSettings(
+        _env_file=None,
+        cloudflare_account_id="a" * 32,
+        cloudflare_api_token=SecretStr("cloudflare-test-token"),
+        cloudflare_timeout_seconds=7,
+    )
+    cloudflare = CloudflareImageProvider(settings)
+    captured = []
+
+    class FakeResponse(BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            self.close()
+
+    def fake_urlopen(request, timeout):
+        captured.append(request)
+        assert timeout == 7
+        return FakeResponse(b'{"success":true,"result":{"image":"aGVsbG8="}}')
+
+    monkeypatch.setattr("app.providers.urlopen", fake_urlopen)
+
+    assert cloudflare.generate_image("A neat flowchart") == ("aGVsbG8=", "image/jpeg")
+    assert captured[0].full_url == (
+        "https://api.cloudflare.com/client/v4/accounts/"
+        f"{'a' * 32}/ai/run/@cf/black-forest-labs/flux-1-schnell"
+    )
+    assert captured[0].get_header("Authorization") == "Bearer cloudflare-test-token"
+    assert json.loads(captured[0].data) == {"prompt": "A neat flowchart", "steps": 4}
+
+
+def test_cloudflare_image_provider_rejects_invalid_account_id():
+    cloudflare = CloudflareImageProvider(
+        ProviderSettings(
+            _env_file=None,
+            cloudflare_account_id="not-an-account-id",
+            cloudflare_api_token=SecretStr("cloudflare-test-token"),
+        )
+    )
+
+    with pytest.raises(ProviderError, match="32-character hexadecimal"):
+        cloudflare.generate_image("A neat flowchart")
 
 
 def test_remote_pairing_requires_pc_approval_before_phone_can_control_desktop():

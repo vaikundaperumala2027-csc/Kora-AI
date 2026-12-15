@@ -30,3 +30,9 @@ services:
         value: gemini
       - key: KORA_GEMINI_API_KEY
         sync: false
+      - key: KORA_IMAGE_PROVIDER
+        value: cloudflare
+      - key: KORA_CLOUDFLARE_ACCOUNT_ID
+        sync: false
+      - key: KORA_CLOUDFLARE_API_TOKEN
+        sync: false

@@ -3,6 +3,8 @@
 ## Mandatory rules
 - Never put provider API keys in React, Expo, Tauri frontend assets or Git.
 - Keep secrets in backend environment variables or a managed secret store.
+- Keep Cloudflare account tokens in the private backend environment; grant only
+  the Workers AI permissions required for image inference.
 - Validate all input with Pydantic and validate tool arguments against strict schemas.
 - Do not allow model output to execute arbitrary shell commands, SQL or scripts.
 - Use an allowlisted tool registry; apply timeouts, output limits and audit logging.

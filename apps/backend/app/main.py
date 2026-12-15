@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from . import models
 from .database import Base, engine, get_db
 from .providers import (
+    CloudflareImageProvider,
     GeminiProvider,
     OpenAIProvider,
     ProviderError,
@@ -223,7 +224,22 @@ def providers():
 def capabilities():
     settings = provider.settings
     image_provider = _image_provider_id(settings)
-    if image_provider == "gemini":
+    if image_provider == "cloudflare":
+        image_available = bool(
+            settings.cloudflare_account_id
+            and settings.cloudflare_api_token
+            and settings.cloudflare_api_token.get_secret_value()
+        )
+        image_detail = (
+            "Ready - Cloudflare Workers AI includes 10,000 free Neurons per day."
+            if image_available
+            else (
+                "Set KORA_CLOUDFLARE_ACCOUNT_ID and KORA_CLOUDFLARE_API_TOKEN "
+                "in apps/backend/.env to use the Cloudflare free allocation."
+            )
+        )
+        image_provider_name = f"cloudflare:{settings.cloudflare_image_model}"
+    elif image_provider == "gemini":
         image_available = bool(settings.gemini_api_key and settings.gemini_api_key.get_secret_value())
         image_detail = (
             "Ready"
@@ -231,7 +247,7 @@ def capabilities():
             else "Set KORA_GEMINI_API_KEY in apps/backend/.env to enable Gemini image generation."
         )
         image_provider_name = f"gemini:{settings.gemini_image_model}"
-    else:
+    elif image_provider == "openai":
         image_available = bool(settings.openai_api_key and settings.openai_api_key.get_secret_value())
         image_detail = (
             "Ready"
@@ -239,6 +255,10 @@ def capabilities():
             else "Set KORA_OPENAI_API_KEY in apps/backend/.env to enable image generation."
         )
         image_provider_name = "openai:gpt-image-1"
+    else:
+        image_available = False
+        image_detail = "KORA_IMAGE_PROVIDER must be cloudflare, gemini, or openai."
+        image_provider_name = image_provider
     return {
         "image_generation": {
             "available": image_available,
@@ -253,14 +273,7 @@ def capabilities():
     }
 
 def _image_provider_id(settings: ProviderSettings) -> str:
-    configured_provider = settings.provider.strip().lower()
-    if configured_provider in {"gemini", "openai"}:
-        return configured_provider
-    if settings.gemini_api_key and settings.gemini_api_key.get_secret_value():
-        return "gemini"
-    if settings.openai_api_key and settings.openai_api_key.get_secret_value():
-        return "openai"
-    return "gemini"
+    return settings.image_provider.strip().lower()
 
 @app.get("/api/v1/agents")
 def agents():
@@ -302,19 +315,32 @@ def chat(request: ChatRequest, db: Session = Depends(get_db)):  # noqa: B008
 @app.post("/api/v1/images/generate", response_model=ImageGenerationResponse)
 def generate_image(request: ImageGenerationRequest):
     settings = provider.settings
-    if _image_provider_id(settings) == "gemini":
+    image_provider_id = _image_provider_id(settings)
+    if image_provider_id == "cloudflare":
+        image_provider = CloudflareImageProvider(settings)
+    elif image_provider_id == "gemini":
         image_provider = GeminiProvider(settings)
-    else:
+    elif image_provider_id == "openai":
         image_provider = OpenAIProvider(settings)
+    else:
+        raise HTTPException(
+            status_code=503,
+            detail="KORA_IMAGE_PROVIDER must be cloudflare, gemini, or openai.",
+        )
     try:
         generated = image_provider.generate_image(request.prompt.strip())
-        if isinstance(image_provider, GeminiProvider):
-            image, mime_type = generated
-            provider_name = f"gemini:{settings.gemini_image_model}"
-        else:
+        if image_provider_id == "openai":
             image = generated
             mime_type = "image/png"
-            provider_name = f"openai:{image_provider.image_model}"
+            provider_name = f"openai:{OpenAIProvider.image_model}"
+        else:
+            image, mime_type = generated
+            model = (
+                settings.cloudflare_image_model
+                if image_provider_id == "cloudflare"
+                else settings.gemini_image_model
+            )
+            provider_name = f"{image_provider_id}:{model}"
     except ProviderUnavailable as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
     except ProviderError as error:
