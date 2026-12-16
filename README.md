@@ -132,6 +132,7 @@ Example request: `{"message":"Hello KORA","conversation_id":null}`. Local chat r
 - `pnpm dev:backend` — backend helper script (or use the explicit uv command above)
 - `pnpm dev:mobile` — Expo app
 - `pnpm dev:desktop` — Tauri desktop shell (requires native prerequisites)
+- `pnpm typecheck` — TypeScript checks for the web and mobile apps
 - `pnpm build` — configured workspace builds
 
 ## 8. Environment variables
